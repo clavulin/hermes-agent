@@ -1,6 +1,19 @@
 from unittest.mock import patch
 
 
+def test_prefers_user_node_bin_when_available(tmp_path):
+    """User-managed Node should outrank resolved shell Node for service PATH."""
+    from hermes_cli.gateway import _build_user_node_bin_paths
+
+    home = tmp_path / "home"
+    preferred = home / ".local" / "share" / "nodejs" / "current" / "bin"
+    preferred.mkdir(parents=True)
+
+    result = _build_user_node_bin_paths(home, [])
+
+    assert result == [str(preferred)]
+
+
 def test_service_path_skips_nonexistent_node_modules(tmp_path):
     """Service PATH should not include node_modules/.bin if it doesn't exist."""
     from hermes_cli.gateway import _build_service_path_dirs

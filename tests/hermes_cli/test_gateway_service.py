@@ -1711,6 +1711,35 @@ class TestSystemUnitPathRemapping:
         assert "WorkingDirectory=/home/alice/.hermes" in unit
         assert "WorkingDirectory=/home/alice/.hermes/hermes-agent" not in unit
 
+    def test_system_unit_includes_user_node_bin_when_available(self, monkeypatch, tmp_path):
+        root_home = tmp_path / "root"
+        root_home.mkdir()
+        project = root_home / ".hermes" / "hermes-agent"
+        project.mkdir(parents=True)
+        venv_bin = project / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        (venv_bin / "python").write_text("")
+
+        target_home = tmp_path / "alice"
+        preferred = target_home / ".local" / "share" / "nodejs" / "current" / "bin"
+        preferred.mkdir(parents=True)
+
+        monkeypatch.setattr(Path, "home", lambda: root_home)
+        monkeypatch.setenv("HERMES_HOME", str(root_home / ".hermes"))
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: root_home / ".hermes")
+        monkeypatch.setattr(gateway_cli, "PROJECT_ROOT", project)
+        monkeypatch.setattr(gateway_cli, "_detect_venv_dir", lambda: project / "venv")
+        monkeypatch.setattr(gateway_cli, "get_python_path", lambda: str(venv_bin / "python"))
+        monkeypatch.setattr(
+            gateway_cli,
+            "_system_service_identity",
+            lambda run_as_user=None: ("alice", "alice", str(target_home)),
+        )
+
+        unit = gateway_cli.generate_systemd_unit(system=True)
+
+        assert str(preferred) in unit
+
 
 class TestDockerAwareGateway:
     """Tests for Docker container awareness in gateway commands."""

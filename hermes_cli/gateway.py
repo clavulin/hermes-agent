@@ -2155,6 +2155,39 @@ def _build_user_local_paths(home: Path, path_entries: list[str]) -> list[str]:
     return [p for p in candidates if p not in path_entries and Path(p).exists()]
 
 
+def _build_user_node_bin_paths(home: Path, path_entries: list[str]) -> list[str]:
+    """Return the preferred user Node bin dir for *home* if it exists.
+
+    Prefer the user's own ``~/.local/share/nodejs/current/bin`` so generated
+    services stay on the user-installed toolchain. Fall back to the currently
+    resolved ``node`` binary only when that user-local path is missing.
+    """
+    candidates: list[str] = []
+    preferred = home / ".local" / "share" / "nodejs" / "current" / "bin"
+    if preferred.exists():
+        candidates.append(str(preferred))
+    else:
+        resolved_node = shutil.which("node")
+        if resolved_node:
+            candidates.append(str(Path(resolved_node).resolve().parent))
+    return [p for p in candidates if p not in path_entries]
+
+
+def _build_resolved_node_bin_paths(path_entries: list[str]) -> list[str]:
+    resolved_node = shutil.which("node")
+    if not resolved_node:
+        return []
+    node_dir = str(Path(resolved_node).resolve().parent)
+    return [] if node_dir in path_entries else [node_dir]
+
+
+def _path_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _build_wsl_interop_paths(path_entries: list[str]) -> list[str]:
     """Return WSL Windows interop PATH entries for generated systemd units.
 
@@ -2252,30 +2285,24 @@ def _build_service_path_dirs(project_root: Path | None = None) -> list[str]:
     if project_root is None:
         project_root = PROJECT_ROOT
 
-    def _is_dir(path: Path) -> bool:
-        try:
-            return path.is_dir()
-        except OSError:
-            return False
-
     candidates = []
 
     venv_bin = project_root / "venv" / "bin"
-    if _is_dir(venv_bin):
+    if _path_is_dir(venv_bin):
         candidates.append(str(venv_bin))
     elif sys.prefix != sys.base_prefix:
         candidates.append(str(Path(sys.prefix) / "bin"))
 
     node_bin = project_root / "node_modules" / ".bin"
-    if _is_dir(node_bin):
+    if _path_is_dir(node_bin):
         candidates.append(str(node_bin))
 
     hermes_home = get_hermes_home()
     hermes_node = hermes_home / "node" / "bin"
-    if _is_dir(hermes_node):
+    if _path_is_dir(hermes_node):
         candidates.append(str(hermes_node))
     hermes_nm = hermes_home / "node_modules" / ".bin"
-    if _is_dir(hermes_nm):
+    if _path_is_dir(hermes_nm):
         candidates.append(str(hermes_nm))
 
     return candidates
@@ -2316,11 +2343,6 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
     venv_dir = str(detected_venv) if detected_venv else str(PROJECT_ROOT / "venv")
 
     path_entries = _build_service_path_dirs()
-    resolved_node = shutil.which("node")
-    if resolved_node:
-        resolved_node_dir = str(Path(resolved_node).resolve().parent)
-        if resolved_node_dir not in path_entries:
-            path_entries.append(resolved_node_dir)
 
     common_bin_paths = [
         "/usr/local/sbin",
@@ -2353,6 +2375,8 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         working_dir = str(hermes_home) if hermes_home else _remap_path_for_user(working_dir, home_dir)
         venv_dir = _remap_path_for_user(venv_dir, home_dir)
         path_entries = [_remap_path_for_user(p, home_dir) for p in path_entries]
+        path_entries.extend(_build_user_node_bin_paths(Path(home_dir), path_entries))
+        path_entries.extend(_build_resolved_node_bin_paths(path_entries))
         path_entries.extend(_build_user_local_paths(Path(home_dir), path_entries))
         path_entries.extend(_build_wsl_interop_paths(path_entries))
         path_entries.extend(common_bin_paths)
@@ -2393,6 +2417,8 @@ WantedBy=multi-user.target
 
     hermes_home = str(get_hermes_home().resolve())
     profile_arg = _profile_arg(hermes_home)
+    path_entries.extend(_build_user_node_bin_paths(Path.home(), path_entries))
+    path_entries.extend(_build_resolved_node_bin_paths(path_entries))
     path_entries.extend(_build_user_local_paths(Path.home(), path_entries))
     path_entries.extend(_build_wsl_interop_paths(path_entries))
     path_entries.extend(common_bin_paths)
@@ -3024,11 +3050,7 @@ def generate_launchd_plist() -> str:
     # Resolve the directory containing the node binary (e.g. Homebrew, nvm)
     # so it's explicitly in PATH even if the user's shell PATH changes later.
     priority_dirs = _build_service_path_dirs()
-    resolved_node = shutil.which("node")
-    if resolved_node:
-        resolved_node_dir = str(Path(resolved_node).resolve().parent)
-        if resolved_node_dir not in priority_dirs:
-            priority_dirs.append(resolved_node_dir)
+    priority_dirs.extend(_build_user_node_bin_paths(_launchd_user_home(), priority_dirs))
     sane_path = ":".join(
         dict.fromkeys(
             priority_dirs + [p for p in os.environ.get("PATH", "").split(":") if p]
