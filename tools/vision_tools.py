@@ -1164,14 +1164,15 @@ from tools.registry import registry, tool_error
 VISION_ANALYZE_SCHEMA = {
     "name": "vision_analyze",
     "description": (
-        "Load an image into the conversation so you can see it. Accepts a "
-        "URL, local file path, or data URL. When your active model has "
-        "native vision, the image is attached to your context directly "
-        "and you read the pixels yourself on the next turn — call this "
-        "any time the user references an image (filepath in their message, "
-        "URL in tool output, screenshot from the browser, etc.). For "
-        "non-vision models, falls back to an auxiliary vision model that "
-        "returns a text description."
+        "Load an image into the conversation when the pixels are not already "
+        "present. Accepts a URL, local file path, or data URL. If the current "
+        "user turn already includes an attached image and the active model has "
+        "native vision, answer directly from that image instead of calling this "
+        "tool for the same attachment. Use this for image paths/URLs from tool "
+        "output, browser screenshots, or a different image source. When native "
+        "vision is available, this returns the pixels to the main model; "
+        "otherwise it falls back to an auxiliary vision model that returns a "
+        "text description."
     ),
     "parameters": {
         "type": "object",

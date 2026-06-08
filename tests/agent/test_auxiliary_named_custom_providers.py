@@ -272,6 +272,50 @@ class TestVisionPathApiMode:
         _, kwargs = mock_gcc.call_args
         assert kwargs.get("api_mode") == "chat_completions"
 
+    def test_auto_named_custom_main_uses_provider_api_mode_not_stale_model_api_mode(self, tmp_path):
+        """Vision auto should inherit the selected named custom provider.
+
+        Main runtime normalizes named custom providers to provider='custom'.
+        If the auxiliary custom fallback then forces requested='custom', it can
+        read stale model.api_mode instead of the named provider's api_mode and
+        incorrectly build an Anthropic client for a Codex/Responses endpoint.
+        """
+        _write_config(tmp_path, {
+            "model": {
+                "default": "gpt-5.5",
+                "provider": "cliproxy-gpt",
+                "base_url": "http://127.0.0.1:8317/v1",
+                "api_mode": "anthropic_messages",  # stale top-level value
+            },
+            "providers": {
+                "cliproxy-gpt": {
+                    "name": "Cliproxy GPT",
+                    "base_url": "http://127.0.0.1:8317/v1",
+                    "api_key": "sk-test",
+                    "api_mode": "codex_responses",
+                    "default_model": "gpt-5.5",
+                },
+            },
+        })
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            from agent.auxiliary_client import (
+                clear_runtime_main,
+                set_runtime_main,
+                resolve_vision_provider_client,
+                CodexAuxiliaryClient,
+            )
+
+            set_runtime_main("custom", "gpt-5.5")
+            try:
+                provider, client, model = resolve_vision_provider_client()
+            finally:
+                clear_runtime_main()
+
+        assert provider == "custom"
+        assert isinstance(client, CodexAuxiliaryClient)
+        assert model == "gpt-5.5"
+
 
 class TestProvidersDictApiModeAnthropicMessages:
     """Regression guard for #15033.

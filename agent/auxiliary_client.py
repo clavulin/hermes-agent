@@ -1768,11 +1768,52 @@ def _resolve_custom_runtime() -> Tuple[Optional[str], Optional[str], Optional[st
     This covers both env-driven OPENAI_BASE_URL setups and config-saved custom
     endpoints where the base URL lives in config.yaml instead of the live
     environment.
+
+    When the selected main provider is a named custom provider, preserve that
+    entry's transport/api_mode. Falling back straight to requested="custom"
+    can read stale top-level ``model.api_mode`` and build the wrong auxiliary
+    client (for example Anthropic Messages against a Codex/Responses bridge).
     """
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_cli.runtime_provider import (
+            _get_named_custom_provider,
+            resolve_runtime_provider,
+        )
 
-        runtime = resolve_runtime_provider(requested="custom")
+        runtime = None
+        main_provider = _read_main_provider()
+        configured_provider = ""
+        try:
+            from hermes_cli.config import load_config
+            _cfg = load_config()
+            _model_cfg = _cfg.get("model", {}) if isinstance(_cfg, dict) else {}
+            if isinstance(_model_cfg, dict):
+                configured_provider = str(_model_cfg.get("provider") or "").strip().lower()
+        except Exception:
+            configured_provider = ""
+        provider_candidates = []
+        for _candidate in (main_provider, configured_provider):
+            if (
+                _candidate
+                and _candidate not in {"auto", "custom"}
+                and _candidate not in provider_candidates
+            ):
+                provider_candidates.append(_candidate)
+        for provider_candidate in provider_candidates:
+            try:
+                if _get_named_custom_provider(provider_candidate):
+                    runtime = resolve_runtime_provider(
+                        requested=provider_candidate,
+                        target_model=_read_main_model() or None,
+                    )
+                    break
+            except Exception as exc:
+                logger.debug(
+                    "Auxiliary client: named custom runtime resolution failed "
+                    "for %s: %s", provider_candidate, exc,
+                )
+        if not isinstance(runtime, dict):
+            runtime = resolve_runtime_provider(requested="custom")
     except Exception as exc:
         logger.debug("Auxiliary client: custom runtime resolution failed: %s", exc)
         runtime = None

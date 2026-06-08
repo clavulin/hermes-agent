@@ -47,6 +47,14 @@ class TestSupportsMediaInToolResults:
     def test_openai_codex_yes(self):
         assert _supports_media_in_tool_results("openai-codex", "gpt-5-codex") is True
 
+    def test_custom_not_hardcoded_relies_on_supports_vision_override(self):
+        # Custom providers are not hardcoded as media-capable at the wire layer;
+        # native vision for them flows through the model.supports_vision override
+        # (see _should_use_native_vision_fast_path), keeping parity with upstream's
+        # ProviderProfile-based detection rather than a blanket custom allowlist.
+        assert _supports_media_in_tool_results("custom", "gpt-5.5") is False
+        assert _supports_media_in_tool_results("custom:cliproxy", "gpt-5.5") is False
+
     def test_gemini_3_yes(self):
         assert _supports_media_in_tool_results("google", "gemini-3-flash-preview") is True
 
@@ -207,6 +215,37 @@ class TestHandleVisionAnalyzeFastPath:
         assert isinstance(result, dict), \
             f"Expected multimodal envelope, got {type(result).__name__}: {str(result)[:200]}"
         assert result.get("_multimodal") is True
+
+    def test_custom_native_main_model_uses_fast_path(self, tmp_path, monkeypatch):
+        """CLIProxy/custom native vision should not fall back to aux LLM.
+
+        Custom endpoints reach the native fast path through the aligned route:
+        decide_image_input_mode resolves to ``native`` AND the user's
+        ``model.supports_vision`` override (via _lookup_supports_vision) reports
+        the model as vision-capable — not via a hardcoded custom allowlist.
+        """
+        img = tmp_path / "x.png"
+        img.write_bytes(_TINY_PNG)
+
+        from agent.auxiliary_client import set_runtime_main, clear_runtime_main
+        set_runtime_main("custom", "gpt-5.5")
+        try:
+            with patch(
+                "agent.image_routing.decide_image_input_mode",
+                return_value="native",
+            ), patch(
+                "agent.image_routing._lookup_supports_vision",
+                return_value=True,
+            ), patch("tools.vision_tools.vision_analyze_tool") as aux_tool:
+                coro = _handle_vision_analyze({"image_url": str(img), "question": "?"})
+                result = asyncio.get_event_loop().run_until_complete(coro)
+        finally:
+            clear_runtime_main()
+
+        assert isinstance(result, dict), \
+            f"Expected multimodal envelope, got {type(result).__name__}: {str(result)[:200]}"
+        assert result.get("_multimodal") is True
+        aux_tool.assert_not_called()
 
     def test_non_vision_main_model_falls_through_to_aux(self, tmp_path, monkeypatch):
         """Non-vision main model → fast path skipped, aux LLM path attempted."""
