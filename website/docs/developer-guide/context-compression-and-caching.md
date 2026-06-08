@@ -81,9 +81,13 @@ All compression settings are read from `config.yaml` under the `compression` key
 ```yaml
 compression:
   enabled: true              # Enable/disable compression (default: true)
+  backend: auto              # auto | generic_summary | codex_native
   threshold: 0.50            # Fraction of context window (default: 0.50 = 50%)
   target_ratio: 0.20         # How much of threshold to keep as tail (default: 0.20)
   protect_last_n: 20         # Minimum protected tail messages (default: 20)
+  codex_native:
+    mode: compact_endpoint   # compact_endpoint | remote_compaction_v2
+    timeout: 120             # Remote compaction request timeout in seconds
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -101,6 +105,8 @@ auxiliary:
 | `target_ratio` | `0.20` | 0.10-0.80 | Controls tail protection token budget: `threshold_tokens × target_ratio` |
 | `protect_last_n` | `20` | ≥1 | Minimum number of recent messages always preserved |
 | `protect_first_n` | `3` | (hardcoded) | System prompt + first exchange always preserved |
+| `backend` | `auto` | `auto`, `generic_summary`, `codex_native` | Chooses the compression backend; `auto` tries Codex-native remote compaction only when the active runtime can replay Responses items |
+| `codex_native.mode` | `compact_endpoint` | `compact_endpoint`, `remote_compaction_v2` | Chooses the Codex-native remote compaction wire shape |
 
 ### Computed Values (for a 200K context model at defaults)
 

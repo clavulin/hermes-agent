@@ -1118,9 +1118,14 @@ DEFAULT_CONFIG = {
 
     "compression": {
         "enabled": True,
+        "backend": "auto",            # auto | generic_summary | codex_native
         "threshold": 0.50,            # compress when context usage exceeds this ratio
         "target_ratio": 0.20,         # fraction of threshold to preserve as recent tail
         "protect_last_n": 20,         # minimum recent messages to keep uncompressed
+        "codex_native": {
+            "mode": "compact_endpoint",  # compact_endpoint | remote_compaction_v2
+            "timeout": 120,
+        },
         "hygiene_hard_message_limit": 400,  # gateway session-hygiene force-compress threshold by message count
         "protect_first_n": 3,         # non-system head messages always preserved
                                       # verbatim, in ADDITION to the system prompt

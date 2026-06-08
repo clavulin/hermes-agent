@@ -3,6 +3,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
+from agent.codex_native_compressor import CodexNativeCompactionError, CodexNativeCompactionResult
+from agent.codex_responses_adapter import RAW_RESPONSES_ITEMS_KEY
 from agent.context_compressor import ContextCompressor, SUMMARY_PREFIX
 
 
@@ -36,6 +38,21 @@ class TestShouldCompress:
     def test_explicit_tokens(self, compressor):
         assert compressor.should_compress(prompt_tokens=90000) is True
         assert compressor.should_compress(prompt_tokens=50000) is False
+
+
+def test_invalid_codex_native_mode_falls_back_to_compact_endpoint(caplog):
+    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+        c = ContextCompressor(
+            model="gpt-5.5",
+            quiet_mode=True,
+            provider="custom",
+            api_mode="codex_responses",
+            base_url="http://127.0.0.1:8317/v1",
+            codex_native_compaction_mode="context_compaction_v2",
+        )
+
+    assert c.codex_native_compaction_mode == "compact_endpoint"
+    assert "Invalid codex native compaction mode" in caplog.text
 
 
 
@@ -186,6 +203,66 @@ class TestCompress:
         # (head=assistant, tail=user in this fixture).  Verify the
         # original content is present in either case.
         assert msgs[-2]["content"] in result[-2]["content"]
+
+    def test_codex_native_compaction_inserts_raw_responses_item(self):
+        msgs = [{"role": "system", "content": "You are Hermes."}] + self._make_messages(12)
+        native_result = CodexNativeCompactionResult(
+            items=[{"type": "remote_compaction", "encrypted_content": "enc_abc"}],
+            mode="compact_endpoint",
+        )
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(
+                model="gpt-5.5",
+                threshold_percent=0.85,
+                protect_first_n=2,
+                protect_last_n=2,
+                quiet_mode=True,
+                provider="custom",
+                api_mode="codex_responses",
+                base_url="http://127.0.0.1:8317/v1",
+            )
+
+        with patch(
+            "agent.context_compressor.compact_with_codex_native",
+            return_value=native_result,
+        ) as compact_mock, patch.object(c, "_generate_summary", side_effect=AssertionError):
+            result = c.compress(msgs, current_tokens=90000)
+
+        native_messages = [msg for msg in result if RAW_RESPONSES_ITEMS_KEY in msg]
+        assert compact_mock.called
+        assert len(native_messages) == 1
+        assert native_messages[0][RAW_RESPONSES_ITEMS_KEY] == [
+            {"type": "remote_compaction", "encrypted_content": "enc_abc"}
+        ]
+        assert c.compression_count == 1
+
+    def test_codex_native_compaction_falls_back_to_text_summary(self):
+        msgs = [{"role": "system", "content": "You are Hermes."}] + self._make_messages(12)
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(
+                model="gpt-5.5",
+                threshold_percent=0.85,
+                protect_first_n=2,
+                protect_last_n=2,
+                quiet_mode=True,
+                provider="custom",
+                api_mode="codex_responses",
+                base_url="http://127.0.0.1:8317/v1",
+            )
+
+        with patch(
+            "agent.context_compressor.compact_with_codex_native",
+            side_effect=CodexNativeCompactionError("not supported", status_code=404),
+        ), patch.object(c, "_generate_summary", return_value=f"{SUMMARY_PREFIX}\nsummary"):
+            result = c.compress(msgs, current_tokens=90000)
+
+        assert not any(RAW_RESPONSES_ITEMS_KEY in msg for msg in result)
+        assert any(
+            isinstance(msg.get("content"), str) and "summary" in msg["content"]
+            for msg in result
+        )
 
 
 class TestGenerateSummaryNoneContent:

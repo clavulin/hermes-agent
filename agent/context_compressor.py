@@ -24,6 +24,13 @@ import time
 from typing import Any, Dict, List, Optional
 
 from agent.auxiliary_client import call_llm, _is_connection_error
+from agent.codex_native_compressor import (
+    CodexNativeCompactionError,
+    compact_with_codex_native,
+    is_codex_native_compaction_supported,
+    normalize_codex_native_compaction_mode,
+    resolve_codex_native_base_url,
+)
 from agent.context_engine import ContextEngine
 from agent.model_metadata import (
     MINIMUM_CONTEXT_LENGTH,
@@ -596,12 +603,27 @@ class ContextCompressor(ContextEngine):
         provider: str = "",
         api_mode: str = "",
         abort_on_summary_failure: bool = False,
+        compression_backend: str = "auto",
+        codex_native_compaction_mode: str = "compact_endpoint",
+        codex_native_timeout: float | None = None,
     ):
         self.model = model
         self.base_url = base_url
         self.api_key = api_key
         self.provider = provider
         self.api_mode = api_mode
+        self.compression_backend = str(compression_backend or "auto").strip().lower()
+        try:
+            self.codex_native_compaction_mode = normalize_codex_native_compaction_mode(
+                codex_native_compaction_mode
+            )
+        except CodexNativeCompactionError:
+            logger.warning(
+                "Invalid codex native compaction mode %r; falling back to compact_endpoint",
+                codex_native_compaction_mode,
+            )
+            self.codex_native_compaction_mode = "compact_endpoint"
+        self.codex_native_timeout = codex_native_timeout
         self.threshold_percent = threshold_percent
         self.protect_first_n = protect_first_n
         self.protect_last_n = protect_last_n
@@ -1536,6 +1558,81 @@ The user has requested that this compaction PRIORITISE preserving all informatio
         text = cls._strip_summary_prefix(summary)
         return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
 
+    def _should_try_codex_native_compaction(self, focus_topic: str = None) -> bool:
+        """Return True when this compression pass should try native Codex compaction."""
+        backend = self.compression_backend
+        if backend in {"generic_summary", "summary", "text", "off", "disabled"}:
+            return False
+        if backend not in {"auto", "codex_native", "native", "responses_native"}:
+            return False
+        if focus_topic:
+            # Native compaction has no focused-summary control; keep the
+            # explicit /compress <focus> behavior on the text summarizer.
+            return False
+        return is_codex_native_compaction_supported(
+            provider=self.provider,
+            api_mode=self.api_mode,
+            base_url=self.base_url,
+        )
+
+    @staticmethod
+    def _instructions_from_messages(messages: List[Dict[str, Any]]) -> str:
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("role") != "system":
+                continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content
+            if content is not None:
+                return str(content)
+        return ""
+
+    def _generate_native_compaction(
+        self,
+        all_messages: List[Dict[str, Any]],
+        turns_to_summarize: List[Dict[str, Any]],
+        *,
+        focus_topic: str = None,
+    ):
+        if not self._should_try_codex_native_compaction(focus_topic=focus_topic):
+            return None
+        try:
+            result = compact_with_codex_native(
+                model=self.model,
+                messages=turns_to_summarize,
+                base_url=resolve_codex_native_base_url(
+                    provider=self.provider,
+                    base_url=self.base_url,
+                ),
+                api_key=self.api_key,
+                instructions=self._instructions_from_messages(all_messages),
+                mode=self.codex_native_compaction_mode,
+                timeout=self.codex_native_timeout,
+            )
+            if not self.quiet_mode:
+                logger.info(
+                    "Codex native compaction succeeded via %s with %d item(s)",
+                    result.mode,
+                    len(result.items),
+                )
+            return result
+        except CodexNativeCompactionError as exc:
+            if not self.quiet_mode:
+                logger.warning(
+                    "Codex native compaction unavailable; falling back to text summary: %s",
+                    exc,
+                )
+            return None
+        except Exception as exc:
+            if not self.quiet_mode:
+                logger.warning(
+                    "Codex native compaction failed; falling back to text summary: %s",
+                    exc,
+                )
+            return None
+
     @staticmethod
     def _is_context_summary_content(content: Any) -> bool:
         text = _content_text_for_contains(content).lstrip()
@@ -1932,8 +2029,15 @@ The user has requested that this compaction PRIORITISE preserving all informatio
                 tail_msgs,
             )
 
-        # Phase 3: Generate structured summary
-        summary = self._generate_summary(turns_to_summarize, focus_topic=focus_topic)
+        # Phase 3: Generate a compact replacement for the middle region.
+        native_compaction = self._generate_native_compaction(
+            messages,
+            turns_to_summarize,
+            focus_topic=focus_topic,
+        )
+        summary = None
+        if native_compaction is None:
+            summary = self._generate_summary(turns_to_summarize, focus_topic=focus_topic)
 
         # If summary generation failed, behavior splits on
         # ``abort_on_summary_failure`` (config: compression.abort_on_summary_failure):
@@ -1946,7 +2050,7 @@ The user has requested that this compaction PRIORITISE preserving all informatio
         #           _last_summary_dropped_count for gateway hygiene to
         #           surface a warning.
         # Default is False (historical behavior).
-        if not summary and self.abort_on_summary_failure:
+        if native_compaction is None and not summary and self.abort_on_summary_failure:
             n_skipped = compress_end - compress_start
             self._last_summary_dropped_count = 0  # nothing actually dropped
             self._last_summary_fallback_used = False
@@ -1975,10 +2079,16 @@ The user has requested that this compaction PRIORITISE preserving all informatio
                     )
             compressed.append(msg)
 
-        # If LLM summary failed, insert a deterministic fallback so the model
-        # gets at least locally recoverable continuity anchors instead of a
-        # content-free "N messages were removed" marker.
-        if not summary:
+        if native_compaction is not None:
+            compressed.append(native_compaction.to_message())
+
+        # Legacy fallback path: LLM summary failed and abort_on_summary_failure
+        # is False (the default). Insert a static placeholder so the model
+        # knows context was lost rather than silently dropping everything.
+        # (Upstream's deterministic fallback rationale: gives the model
+        # locally recoverable continuity anchors instead of a content-free
+        # "N messages were removed" marker.)
+        if native_compaction is None and not summary:
             if not self.quiet_mode:
                 logger.warning("Summary generation failed — inserting deterministic fallback context summary")
             n_dropped = compress_end - compress_start
@@ -1990,41 +2100,42 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             )
 
         _merge_summary_into_tail = False
-        last_head_role = messages[compress_start - 1].get("role", "user") if compress_start > 0 else "user"
-        first_tail_role = messages[compress_end].get("role", "user") if compress_end < n_messages else "user"
-        # Pick a role that avoids consecutive same-role with both neighbors.
-        # Priority: avoid colliding with head (already committed), then tail.
-        if last_head_role in {"assistant", "tool"}:
-            summary_role = "user"
-        else:
-            summary_role = "assistant"
-        # If the chosen role collides with the tail AND flipping wouldn't
-        # collide with the head, flip it.
-        if summary_role == first_tail_role:
-            flipped = "assistant" if summary_role == "user" else "user"
-            if flipped != last_head_role:
-                summary_role = flipped
+        if native_compaction is None:
+            last_head_role = messages[compress_start - 1].get("role", "user") if compress_start > 0 else "user"
+            first_tail_role = messages[compress_end].get("role", "user") if compress_end < n_messages else "user"
+            # Pick a role that avoids consecutive same-role with both neighbors.
+            # Priority: avoid colliding with head (already committed), then tail.
+            if last_head_role in {"assistant", "tool"}:
+                summary_role = "user"
             else:
-                # Both roles would create consecutive same-role messages
-                # (e.g. head=assistant, tail=user — neither role works).
-                # Merge the summary into the first tail message instead
-                # of inserting a standalone message that breaks alternation.
-                _merge_summary_into_tail = True
+                summary_role = "assistant"
+            # If the chosen role collides with the tail AND flipping wouldn't
+            # collide with the head, flip it.
+            if summary_role == first_tail_role:
+                flipped = "assistant" if summary_role == "user" else "user"
+                if flipped != last_head_role:
+                    summary_role = flipped
+                else:
+                    # Both roles would create consecutive same-role messages
+                    # (e.g. head=assistant, tail=user — neither role works).
+                    # Merge the summary into the first tail message instead
+                    # of inserting a standalone message that breaks alternation.
+                    _merge_summary_into_tail = True
 
-        # When the summary lands as a standalone role="user" message,
-        # weak models read the verbatim "## Active Task" quote of a past
-        # user request as fresh input (#11475, #14521). Append the explicit
-        # end marker — the same one used in the merge-into-tail path — so
-        # the model has a clear "summary above, not new input" signal.
-        if not _merge_summary_into_tail and summary_role == "user":
-            summary = (
-                summary
-                + "\n\n--- END OF CONTEXT SUMMARY — "
-                "respond to the message below, not the summary above ---"
-            )
+            # When the summary lands as a standalone role="user" message,
+            # weak models read the verbatim "## Active Task" quote of a past
+            # user request as fresh input (#11475, #14521). Append the explicit
+            # end marker — the same one used in the merge-into-tail path — so
+            # the model has a clear "summary above, not new input" signal.
+            if not _merge_summary_into_tail and summary_role == "user":
+                summary = (
+                    summary
+                    + "\n\n--- END OF CONTEXT SUMMARY — "
+                    "respond to the message below, not the summary above ---"
+                )
 
-        if not _merge_summary_into_tail:
-            compressed.append({"role": summary_role, "content": summary})
+            if not _merge_summary_into_tail:
+                compressed.append({"role": summary_role, "content": summary})
 
         for i in range(compress_end, n_messages):
             msg = messages[i].copy()

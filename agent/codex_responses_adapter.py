@@ -22,6 +22,15 @@ from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 
 logger = logging.getLogger(__name__)
 
+RAW_RESPONSES_ITEMS_KEY = "_hermes_raw_responses_items"
+RAW_RESPONSES_PROVIDER_SCOPE_KEY = "_hermes_provider_scope"
+RAW_RESPONSES_PROVIDER_SCOPE_CODEX = "codex"
+_RAW_RESPONSES_ITEM_TYPES = {
+    "compaction",
+    "compaction_summary",
+    "remote_compaction",
+}
+
 
 def _classify_responses_issuer(
     *,
@@ -262,6 +271,39 @@ def _responses_tools(tools: Optional[List[Dict[str, Any]]] = None) -> Optional[L
 _RESPONSE_MESSAGE_STATUSES = {"completed", "incomplete", "in_progress"}
 
 
+def _raw_responses_items_from_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return provider-native Responses items stored on a Hermes message.
+
+    Remote compaction items are opaque to Hermes but meaningful to the Codex
+    Responses backend.  They must be replayed as input items, not converted to
+    chat text.
+    """
+    scope = msg.get(RAW_RESPONSES_PROVIDER_SCOPE_KEY)
+    if scope not in (None, RAW_RESPONSES_PROVIDER_SCOPE_CODEX):
+        return []
+
+    raw_items = msg.get(RAW_RESPONSES_ITEMS_KEY)
+    if not isinstance(raw_items, list):
+        return []
+
+    replay_items: List[Dict[str, Any]] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            continue
+        item_type = raw_item.get("type")
+        if item_type not in _RAW_RESPONSES_ITEM_TYPES:
+            continue
+        encrypted = raw_item.get("encrypted_content")
+        replay_item: Dict[str, Any] = {"type": item_type}
+        if isinstance(encrypted, str) and encrypted:
+            replay_item["encrypted_content"] = encrypted
+        elif item_type != "remote_compaction":
+            continue
+        replay_items.append(replay_item)
+
+    return replay_items
+
+
 def _normalize_responses_message_status(value: Any, *, default: str = "completed") -> str:
     """Normalize a Responses assistant message status for replay.
 
@@ -323,6 +365,11 @@ def _chat_messages_to_responses_input(
     for msg in messages:
         if not isinstance(msg, dict):
             continue
+        raw_responses_items = _raw_responses_items_from_message(msg)
+        if raw_responses_items:
+            items.extend(raw_responses_items)
+            continue
+
         role = msg.get("role")
         if role == "system":
             continue
@@ -655,6 +702,18 @@ def _preflight_codex_input_items(raw_items: Any) -> List[Dict[str, Any]]:
                 else:
                     reasoning_item["summary"] = []
                 normalized.append(reasoning_item)
+            continue
+
+        if item_type in _RAW_RESPONSES_ITEM_TYPES:
+            encrypted = item.get("encrypted_content")
+            normalized_item: Dict[str, Any] = {"type": item_type}
+            if isinstance(encrypted, str) and encrypted:
+                normalized_item["encrypted_content"] = encrypted
+            elif item_type != "remote_compaction":
+                raise ValueError(
+                    f"Codex Responses input[{idx}] {item_type} is missing encrypted_content."
+                )
+            normalized.append(normalized_item)
             continue
 
         if item_type == "message":

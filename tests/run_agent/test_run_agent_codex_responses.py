@@ -1167,6 +1167,36 @@ def test_chat_messages_to_responses_input_accepts_call_pipe_fc_ids(monkeypatch):
     assert function_output["call_id"] == "call_pair123"
 
 
+def test_chat_messages_to_responses_input_replays_native_compaction_item():
+    from agent.codex_responses_adapter import (
+        RAW_RESPONSES_ITEMS_KEY,
+        RAW_RESPONSES_PROVIDER_SCOPE_CODEX,
+        RAW_RESPONSES_PROVIDER_SCOPE_KEY,
+        _chat_messages_to_responses_input,
+    )
+
+    items = _chat_messages_to_responses_input(
+        [
+            {"role": "user", "content": "before"},
+            {
+                "role": "assistant",
+                "content": "[native compacted]",
+                RAW_RESPONSES_PROVIDER_SCOPE_KEY: RAW_RESPONSES_PROVIDER_SCOPE_CODEX,
+                RAW_RESPONSES_ITEMS_KEY: [
+                    {"type": "remote_compaction", "encrypted_content": "enc_abc"}
+                ],
+            },
+            {"role": "user", "content": "after"},
+        ]
+    )
+
+    assert items == [
+        {"role": "user", "content": "before"},
+        {"type": "remote_compaction", "encrypted_content": "enc_abc"},
+        {"role": "user", "content": "after"},
+    ]
+
+
 def test_preflight_codex_api_kwargs_strips_optional_function_call_id(monkeypatch):
     agent = _build_agent(monkeypatch)
     from agent.codex_responses_adapter import _preflight_codex_api_kwargs
@@ -1192,6 +1222,29 @@ def test_preflight_codex_api_kwargs_strips_optional_function_call_id(monkeypatch
     fn_call = next(item for item in preflight["input"] if item.get("type") == "function_call")
     assert fn_call["call_id"] == "call_good"
     assert "id" not in fn_call
+
+
+def test_preflight_codex_api_kwargs_accepts_native_compaction_items(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    from agent.codex_responses_adapter import _preflight_codex_api_kwargs
+
+    preflight = _preflight_codex_api_kwargs(
+        {
+            "model": "gpt-5-codex",
+            "instructions": "You are Hermes.",
+            "input": [
+                {"type": "compaction_summary", "encrypted_content": "enc_1"},
+                {"type": "remote_compaction", "encrypted_content": "enc_2"},
+            ],
+            "tools": [],
+            "store": False,
+        }
+    )
+
+    assert preflight["input"] == [
+        {"type": "compaction_summary", "encrypted_content": "enc_1"},
+        {"type": "remote_compaction", "encrypted_content": "enc_2"},
+    ]
 
 
 def test_preflight_codex_api_kwargs_rejects_function_call_output_without_call_id(monkeypatch):

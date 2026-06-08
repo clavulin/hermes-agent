@@ -30,6 +30,10 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, parse_qs, urlunparse
 
+from agent.codex_native_compressor import (
+    CodexNativeCompactionError,
+    normalize_codex_native_compaction_mode,
+)
 from agent.context_compressor import ContextCompressor
 from agent.iteration_budget import IterationBudget
 from agent.memory_manager import StreamingContextScrubber
@@ -1235,6 +1239,7 @@ def init_agent(
     except Exception:
         pass
     compression_enabled = str(_compression_cfg.get("enabled", True)).lower() in {"true", "1", "yes"}
+    compression_backend = str(_compression_cfg.get("backend", "auto")).strip() or "auto"
     compression_target_ratio = float(_compression_cfg.get("target_ratio", 0.20))
     compression_protect_last = int(_compression_cfg.get("protect_last_n", 20))
     # protect_first_n is the number of non-system messages to protect at
@@ -1249,6 +1254,27 @@ def init_agent(
     compression_abort_on_summary_failure = str(
         _compression_cfg.get("abort_on_summary_failure", False)
     ).lower() in {"true", "1", "yes"}
+    _codex_native_cfg = _compression_cfg.get("codex_native", {})
+    if not isinstance(_codex_native_cfg, dict):
+        _codex_native_cfg = {}
+    codex_native_compaction_mode = str(
+        _codex_native_cfg.get("mode", "compact_endpoint")
+    ).strip() or "compact_endpoint"
+    try:
+        codex_native_compaction_mode = normalize_codex_native_compaction_mode(
+            codex_native_compaction_mode
+        )
+    except CodexNativeCompactionError:
+        logger.warning(
+            "Invalid compression.codex_native.mode=%r; falling back to compact_endpoint",
+            codex_native_compaction_mode,
+        )
+        codex_native_compaction_mode = "compact_endpoint"
+    _codex_native_timeout = _codex_native_cfg.get("timeout", 120)
+    try:
+        codex_native_timeout = float(_codex_native_timeout)
+    except (TypeError, ValueError):
+        codex_native_timeout = 120.0
 
     # Read optional explicit context_length override for the auxiliary
     # compression model. Custom endpoints often cannot report this via
@@ -1466,6 +1492,9 @@ def init_agent(
             provider=agent.provider,
             api_mode=agent.api_mode,
             abort_on_summary_failure=compression_abort_on_summary_failure,
+            compression_backend=compression_backend,
+            codex_native_compaction_mode=codex_native_compaction_mode,
+            codex_native_timeout=codex_native_timeout,
         )
     agent.compression_enabled = compression_enabled
 
