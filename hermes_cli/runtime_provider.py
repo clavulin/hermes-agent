@@ -73,6 +73,16 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
     return _loopback_hostname(base_url_hostname(bu))
 
 
+def _provider_label_for_named_custom(requested_provider: str, custom_provider: Dict[str, Any]) -> str:
+    """Return the runtime provider label for a named OpenAI-compatible endpoint."""
+    requested = (requested_provider or "").strip().lower()
+    provider_key = str(custom_provider.get("provider_key", "") or "").strip().lower()
+    name = str(custom_provider.get("name", "") or "").strip().lower()
+    if requested == "openai" or provider_key == "openai" or name == "openai":
+        return "openai"
+    return "custom"
+
+
 def _detect_api_mode_for_url(base_url: str) -> Optional[str]:
     """Auto-detect api_mode from the resolved base URL.
 
@@ -710,7 +720,13 @@ def _resolve_named_custom_runtime(
         return None
 
     # Check if a credential pool exists for this custom endpoint
-    pool_result = _try_resolve_from_custom_pool(base_url, "custom", custom_provider.get("api_mode"), provider_name=custom_provider.get("name"))
+    provider_label = _provider_label_for_named_custom(requested_provider, custom_provider)
+    pool_result = _try_resolve_from_custom_pool(
+        base_url,
+        provider_label,
+        custom_provider.get("api_mode"),
+        provider_name=custom_provider.get("name"),
+    )
     if pool_result:
         # Propagate the model name even when using pooled credentials —
         # the pool doesn't know about the custom_providers model field.
@@ -744,7 +760,7 @@ def _resolve_named_custom_runtime(
     api_key = next((candidate for candidate in api_key_candidates if has_usable_secret(candidate)), "")
 
     result = {
-        "provider": "custom",
+        "provider": provider_label,
         "api_mode": custom_provider.get("api_mode")
         or _detect_api_mode_for_url(base_url)
         or "chat_completions",

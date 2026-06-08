@@ -2705,3 +2705,84 @@ def test_host_derived_key_helper_basic_cases():
     for k in ("DEEPSEEK_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY",
               "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
         _os.environ.pop(k, None)
+
+
+def test_named_custom_provider_keyed_openai_keeps_openai_runtime_label(monkeypatch):
+    """A user-configured OpenAI-compatible endpoint can identify as OpenAI.
+
+    The runtime must still use the custom base_url/key_env, but preserving the
+    provider label as ``openai`` lets model capability lookup find native vision.
+    """
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("CODEX_CUSTOM_API_KEY", "proxy-secret")
+    monkeypatch.setattr(
+        rp,
+        "load_config",
+        lambda: {
+            "model": {
+                "provider": "openai",
+                "default": "gpt-5.5",
+                "base_url": "http://127.0.0.1:8317/v1",
+            },
+            "providers": {
+                "openai": {
+                    "name": "CLI Proxy",
+                    "base_url": "http://127.0.0.1:8317/v1",
+                    "key_env": "CODEX_CUSTOM_API_KEY",
+                    "api_mode": "codex_responses",
+                    "models": ["gpt-5.5"],
+                }
+            },
+        },
+    )
+    monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", lambda *a, **k: None)
+    monkeypatch.setattr(
+        rp,
+        "resolve_provider",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("configured openai endpoint should resolve before built-ins")
+        ),
+    )
+
+    resolved = rp.resolve_runtime_provider(requested="openai")
+
+    assert resolved["provider"] == "openai"
+    assert resolved["api_mode"] == "codex_responses"
+    assert resolved["base_url"] == "http://127.0.0.1:8317/v1"
+    assert resolved["api_key"] == "proxy-secret"
+    assert resolved["requested_provider"] == "openai"
+    assert resolved["source"] == "custom_provider:CLI Proxy"
+
+
+def test_named_custom_provider_keyed_openai_pool_keeps_openai_runtime_label(monkeypatch):
+    monkeypatch.setattr(
+        rp,
+        "_get_named_custom_provider",
+        lambda _provider: {
+            "name": "CLI Proxy",
+            "base_url": "http://127.0.0.1:8317/v1",
+            "api_mode": "codex_responses",
+            "model": "gpt-5.5",
+        },
+    )
+
+    def _pool(base_url, provider_label, api_mode_override, provider_name=None):
+        return {
+            "provider": provider_label,
+            "api_mode": api_mode_override,
+            "base_url": base_url,
+            "api_key": "pool-secret",
+            "source": f"pool:{provider_name}",
+        }
+
+    monkeypatch.setattr(rp, "_try_resolve_from_custom_pool", _pool)
+
+    resolved = rp.resolve_runtime_provider(requested="openai")
+
+    assert resolved["provider"] == "openai"
+    assert resolved["api_mode"] == "codex_responses"
+    assert resolved["api_key"] == "pool-secret"
+    assert resolved["model"] == "gpt-5.5"
+
+

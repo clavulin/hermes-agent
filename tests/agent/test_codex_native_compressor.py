@@ -21,6 +21,11 @@ def test_codex_native_compaction_support_requires_responses_mode():
         api_mode="codex_responses",
         base_url="",
     )
+    assert is_codex_native_compaction_supported(
+        provider="cliproxy-gpt",
+        api_mode="codex_responses",
+        base_url="http://127.0.0.1:8317/v1",
+    )
     assert not is_codex_native_compaction_supported(
         provider="custom",
         api_mode="chat_completions",

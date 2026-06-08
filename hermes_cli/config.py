@@ -3779,6 +3779,14 @@ def _normalize_custom_provider_entry(
             str(m): {} for m in models if isinstance(m, str) and m.strip()
         }
 
+    discover_models = entry.get("discover_models")
+    if isinstance(discover_models, bool):
+        normalized["discover_models"] = discover_models
+    elif isinstance(discover_models, str) and discover_models.strip():
+        normalized["discover_models"] = (
+            discover_models.strip().lower() not in {"false", "no", "0"}
+        )
+
     context_length = entry.get("context_length")
     if isinstance(context_length, int) and context_length > 0:
         normalized["context_length"] = context_length
@@ -3786,10 +3794,6 @@ def _normalize_custom_provider_entry(
     rate_limit_delay = entry.get("rate_limit_delay")
     if isinstance(rate_limit_delay, (int, float)) and rate_limit_delay >= 0:
         normalized["rate_limit_delay"] = rate_limit_delay
-
-    discover_models = entry.get("discover_models")
-    if isinstance(discover_models, bool):
-        normalized["discover_models"] = discover_models
 
     extra_body = entry.get("extra_body")
     if isinstance(extra_body, dict):

@@ -80,6 +80,54 @@ class TestCustomProviderModelSwitch:
         assert isinstance(model, dict)
         assert model["default"] == "model-B"
 
+    def test_discover_models_false_uses_configured_models_only(self, config_home):
+        """Provider allowlists should not be replaced by aggregator /models output."""
+        import yaml
+        from hermes_cli.main import _model_flow_named_custom
+
+        config_path = config_home / "config.yaml"
+        config_path.write_text(
+            "model:\n"
+            "  default: gpt-5.5\n"
+            "  provider: cliproxy-gpt\n"
+            "providers:\n"
+            "  cliproxy-gpt:\n"
+            "    name: Cliproxy GPT\n"
+            "    base_url: http://127.0.0.1:8317/v1\n"
+            "    key_env: CODEX_CUSTOM_API_KEY\n"
+            "    api_mode: codex_responses\n"
+            "    discover_models: false\n"
+            "    models:\n"
+            "    - gpt-5.5\n"
+            "    - gpt-5.4\n"
+            "custom_providers: []\n"
+        )
+
+        provider_info = {
+            "name": "Cliproxy GPT",
+            "base_url": "http://127.0.0.1:8317/v1",
+            "api_key": "sk-test",
+            "model": "gpt-5.5",
+            "models": {"gpt-5.5": {}, "gpt-5.4": {}},
+            "discover_models": False,
+            "api_mode": "codex_responses",
+            "provider_key": "cliproxy-gpt",
+        }
+
+        with patch(
+            "hermes_cli.models.fetch_api_models",
+            return_value=["gpt-5.5", "claude-sonnet-4-6", "deepseek-v4-flash"],
+        ) as mock_fetch, \
+             patch("hermes_cli.curses_ui.curses_radiolist", return_value=1), \
+             patch("builtins.print"):
+            _model_flow_named_custom({}, provider_info)
+
+        mock_fetch.assert_not_called()
+        config = yaml.safe_load(config_path.read_text()) or {}
+        assert config["model"]["default"] == "gpt-5.4"
+        assert config["model"]["provider"] == "cliproxy-gpt"
+        assert config["providers"]["cliproxy-gpt"]["default_model"] == "gpt-5.4"
+
     def test_probe_failure_falls_back_to_saved(self, config_home):
         """When endpoint probe fails and user presses Enter, saved model is used."""
         import yaml

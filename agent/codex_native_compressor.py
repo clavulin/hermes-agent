@@ -88,7 +88,10 @@ def is_codex_native_compaction_supported(
     if "/backend-api/codex" in base.lower():
         return True
 
-    return bool(base and provider_key.startswith("custom:"))
+    # Named providers from config.yaml can use arbitrary slugs such as
+    # "cliproxy-gpt". For native compaction, the transport contract is the
+    # Responses wire mode plus a concrete endpoint, not the display slug.
+    return bool(base and provider_key)
 
 
 def resolve_codex_native_base_url(*, provider: str = "", base_url: str = "") -> str:

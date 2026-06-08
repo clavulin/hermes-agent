@@ -737,6 +737,36 @@ class TestCustomProviderCompatibility:
         assert compatible[0]["provider_key"] == "openai-direct"
         assert compatible[0]["api_mode"] == "codex_responses"
 
+    def test_providers_dict_preserves_discover_models_false(self, tmp_path):
+        """Dedicated endpoint groups can keep configured model allowlists."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "_config_version": 17,
+                    "providers": {
+                        "cliproxy-gpt": {
+                            "name": "Cliproxy GPT",
+                            "base_url": "http://127.0.0.1:8317/v1",
+                            "key_env": "CODEX_CUSTOM_API_KEY",
+                            "api_mode": "codex_responses",
+                            "discover_models": False,
+                            "models": ["gpt-5.5", "gpt-5.4"],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            compatible = get_compatible_custom_providers()
+
+        assert len(compatible) == 1
+        assert compatible[0]["provider_key"] == "cliproxy-gpt"
+        assert compatible[0]["discover_models"] is False
+        assert compatible[0]["models"] == {"gpt-5.5": {}, "gpt-5.4": {}}
+
     def test_compatible_custom_providers_prefers_base_url_then_url_then_api(self, tmp_path):
         """URL field precedence is base_url > url > api (PR #9332)."""
         config_path = tmp_path / "config.yaml"
