@@ -1803,7 +1803,7 @@ def _setup_slack():
         print_info("Slack: already configured")
         if not prompt_yes_no("Reconfigure Slack?", False):
             # Even without reconfiguring, offer to refresh the manifest so
-            # new commands (e.g. /btw, /stop, ...) get registered in Slack.
+            # new commands (e.g. /bg, /stop, ...) get registered in Slack.
             if prompt_yes_no(
                 "Regenerate the Slack app manifest with the latest command "
                 "list? (recommended after `hermes update`)",

@@ -564,6 +564,8 @@ def run_conversation(
     # Add user message
     user_msg = {"role": "user", "content": user_message}
     messages.append(user_msg)
+    # Keep live readers such as /btw in sync before the turn is persisted.
+    agent._session_messages = messages
     current_turn_user_idx = len(messages) - 1
     agent._persist_user_message_idx = current_turn_user_idx
     

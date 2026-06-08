@@ -7875,10 +7875,17 @@ class GatewayRunner:
 
             # /background must bypass the running-agent guard — it starts a
             # parallel task and must never interrupt the active conversation.
-            # /btw is an alias of /background and resolves to the same canonical
+            # /bg is an alias of /background and resolves to the same canonical
             # name, so this branch handles both commands.
             if _cmd_def_inner and _cmd_def_inner.name == "background":
                 return await self._handle_background_command(event)
+
+            # /btw is a read-only side question — answer it mid-run without
+            # interrupting. It only reads the transcript and makes an
+            # independent tool-less LLM call; nothing touches the running
+            # agent's state. Asking while the agent works is the primary use.
+            if _cmd_def_inner and _cmd_def_inner.name == "btw":
+                return await self._handle_btw_command(event)
 
             # /kanban must bypass the guard. It writes to a profile-agnostic
             # DB (kanban.db), not to the running agent's state. In fact
@@ -8305,6 +8312,9 @@ class GatewayRunner:
 
         if canonical == "background":
             return await self._handle_background_command(event)
+
+        if canonical == "btw":
+            return await self._handle_btw_command(event)
 
         if canonical == "steer":
             # No active agent — /steer has no tool call to inject into.
@@ -12781,6 +12791,93 @@ class GatewayRunner:
                 )
             except Exception:
                 pass
+
+    async def _handle_btw_command(self, event: MessageEvent) -> str:
+        """Handle /btw <question> — an ephemeral, context-aware side question.
+
+        Mirrors Claude Code's /btw ("by the way"): a single-turn LLM call
+        that sees the session's full conversation context but has NO tools.
+        The answer is sent as a normal reply but is NOT written back to the
+        conversation transcript — the read-only inverse of /background
+        (full context + no tools, vs. full tools + fresh context). Safe to
+        run mid-turn: it only reads the transcript and never touches the
+        running agent's state.
+        """
+        question = (event.get_command_args() or "").strip()
+        if not question:
+            return (
+                "Usage: /btw <question>\n"
+                "Ask a quick side question with full conversation context but no "
+                "tools. The answer is shown here and never saved to the conversation."
+            )
+
+        source = event.source
+        session_entry = self.session_store.get_or_create_session(source)
+        history = self.session_store.load_transcript(session_entry.session_id)
+
+        session_key = self._session_key_for_source(source)
+        model, runtime_kwargs = self._resolve_session_agent_runtime(
+            source=source,
+            session_key=session_key,
+        )
+        if not runtime_kwargs.get("api_key"):
+            return "⚠️ No model provider configured — can't answer a /btw side question."
+
+        from agent.btw_side_question import build_btw_messages, select_btw_history
+        from agent.auxiliary_client import call_llm, _get_auxiliary_task_config
+
+        history = select_btw_history(
+            history,
+            running_agent=(getattr(self, "_running_agents", {}) or {}).get(session_key),
+        )
+        messages = build_btw_messages(history, question)
+        main_runtime = {
+            "model": model,
+            "provider": runtime_kwargs.get("provider"),
+            "base_url": runtime_kwargs.get("base_url"),
+            "api_key": runtime_kwargs.get("api_key"),
+            "api_mode": runtime_kwargs.get("api_mode"),
+        }
+
+        # Default to the session model (full fidelity, same context the agent
+        # has) unless the user configured auxiliary.btw.*. Explicit args win
+        # over task config in _resolve_task_provider_model, so only pass them
+        # when there is no per-task override.
+        try:
+            has_override = bool(_get_auxiliary_task_config("btw"))
+        except Exception:
+            has_override = False
+
+        call_kwargs = dict(
+            task="btw",
+            messages=messages,
+            main_runtime=main_runtime,
+            temperature=0.3,
+            max_tokens=1500,
+            timeout=90,
+        )
+        if not has_override:
+            call_kwargs.update(
+                provider=runtime_kwargs.get("provider") or None,
+                model=model or None,
+                base_url=runtime_kwargs.get("base_url") or None,
+                api_key=runtime_kwargs.get("api_key") or None,
+                api_mode=runtime_kwargs.get("api_mode") or None,
+            )
+
+        try:
+            loop = asyncio.get_running_loop()
+            response = await loop.run_in_executor(None, lambda: call_llm(**call_kwargs))
+            answer = (response.choices[0].message.content or "").strip()
+        except Exception as e:
+            logger.warning("/btw side question failed for session %s: %s", session_key, e)
+            return f"❌ Side question failed: {e}"
+
+        if not answer:
+            return "(No answer generated)"
+        # Header signals this answer is ephemeral and won't be in context next
+        # turn — without it users assume the agent will "remember" the reply.
+        return f"🗨️ btw (not saved to history)\n\n{answer}"
 
     async def _handle_reasoning_command(self, event: MessageEvent) -> str:
         """Handle /reasoning command — manage reasoning effort and display toggle.

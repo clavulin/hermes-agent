@@ -237,7 +237,7 @@ class TestAppMentionHandler:
         assert "assistant_thread_started" in registered_events
         assert "assistant_thread_context_changed" in registered_events
         # Slack slash commands are registered via a single regex matcher
-        # covering every COMMAND_REGISTRY entry (e.g. /hermes, /btw, /stop,
+        # covering every COMMAND_REGISTRY entry (e.g. /hermes, /bg, /stop,
         # /model, ...) so users get native-slash parity with Discord and
         # Telegram. Verify the regex matches the key expected slashes.
         assert (
@@ -247,7 +247,7 @@ class TestAppMentionHandler:
         import re as _re
 
         assert isinstance(slash_matcher, _re.Pattern)
-        for expected in ("/hermes", "/btw", "/stop", "/model", "/help"):
+        for expected in ("/hermes", "/bg", "/stop", "/model", "/help"):
             assert slash_matcher.match(
                 expected
             ), f"Slack slash regex does not match {expected}"
@@ -2869,26 +2869,26 @@ class TestSlashCommands:
         assert msg.text == "/reasoning"
 
     # ------------------------------------------------------------------
-    # Native slash commands — /btw, /stop, /model, ... dispatched directly
+    # Native slash commands — /bg, /stop, /model, ... dispatched directly
     # instead of as /hermes subcommands. This is the Discord/Telegram parity
     # fix: the slash name itself becomes the command.
     # ------------------------------------------------------------------
 
     @pytest.mark.asyncio
-    async def test_native_btw_slash(self, adapter):
-        """/btw with args must dispatch to /background, not /hermes btw."""
+    async def test_native_bg_slash(self, adapter):
+        """/bg with args must dispatch to /background, not /hermes bg."""
         command = {
-            "command": "/btw",
+            "command": "/bg",
             "text": "fix the failing test",
             "user_id": "U1",
             "channel_id": "C1",
         }
         await adapter._handle_slash_command(command)
         msg = adapter.handle_message.call_args[0][0]
-        # The gateway command dispatcher resolves /btw -> background via
+        # The gateway command dispatcher resolves /bg -> background via
         # resolve_command() — our handler's job is just to deliver
-        # "/btw <args>" to the gateway runner, which is what this asserts.
-        assert msg.text == "/btw fix the failing test"
+        # "/bg <args>" to the gateway runner, which is what this asserts.
+        assert msg.text == "/bg fix the failing test"
 
     @pytest.mark.asyncio
     async def test_native_stop_slash_no_args(self, adapter):
@@ -2916,21 +2916,21 @@ class TestSlashCommands:
 
     @pytest.mark.asyncio
     async def test_legacy_hermes_prefix_still_works(self, adapter):
-        """Backward compat: /hermes btw foo must still route to /btw foo.
+        """Backward compat: /hermes bg foo must still route to /bg foo.
 
         Old workspace manifests only declared /hermes as the single slash.
-        After users refresh their manifest they get /btw natively, but the
+        After users refresh their manifest they get /bg natively, but the
         legacy form must keep working during the transition.
         """
         command = {
             "command": "/hermes",
-            "text": "btw run the tests",
+            "text": "bg run the tests",
             "user_id": "U1",
             "channel_id": "C1",
         }
         await adapter._handle_slash_command(command)
         msg = adapter.handle_message.call_args[0][0]
-        assert msg.text == "/btw run the tests"
+        assert msg.text == "/bg run the tests"
 
     @pytest.mark.asyncio
     async def test_legacy_hermes_freeform_question(self, adapter):

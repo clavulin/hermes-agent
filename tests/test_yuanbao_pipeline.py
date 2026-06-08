@@ -709,6 +709,46 @@ class TestGroupAtGuardMiddleware:
         next_fn.assert_awaited_once()
 
 
+class TestOwnerCommandMiddleware:
+    @pytest.mark.asyncio
+    async def test_owner_btw_command_skips_group_at_check(self):
+        """Owner can run bare /btw in a group without @bot, and it stays a command."""
+        adapter = make_adapter()
+        ctx = make_ctx(
+            adapter=adapter,
+            push={"bot_owner_id": "owner-1"},
+            chat_type="group",
+            chat_id="group:grp-1",
+            msg_body=[
+                {"msg_type": "TIMTextElem", "msg_content": {"text": "/btw what changed?"}},
+            ],
+            from_account="owner-1",
+            raw_text="/btw what changed?",
+        )
+        next_fn = AsyncMock()
+
+        await OwnerCommandMiddleware()(ctx, next_fn)
+
+        assert ctx.owner_command == "/btw"
+        assert ctx.raw_text == "/btw what changed?"
+        next_fn.assert_awaited_once()
+
+    def test_non_owner_btw_is_detected_as_not_owner(self):
+        """Bare group /btw remains owner-only because it can reveal transcript context."""
+        cmd, cmd_line, is_owner = OwnerCommandMiddleware._detect_owner_command(
+            push={"bot_owner_id": "owner-1"},
+            msg_body=[
+                {"msg_type": "TIMTextElem", "msg_content": {"text": "/btw what changed?"}},
+            ],
+            chat_type="group",
+            from_account="intruder",
+        )
+
+        assert cmd == "/btw"
+        assert cmd_line == "/btw what changed?"
+        assert is_owner is False
+
+
 # ============================================================
 # 4. Factory Tests
 # ============================================================

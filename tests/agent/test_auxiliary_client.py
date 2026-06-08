@@ -78,6 +78,60 @@ def codex_auth_dir(tmp_path, monkeypatch):
     return codex_dir
 
 
+class TestAuxiliaryApiModeResolution:
+    def test_resolve_task_provider_model_honors_explicit_api_mode(self):
+        import agent.auxiliary_client as aux
+
+        resolved = aux._resolve_task_provider_model(
+            task="btw",
+            provider="anthropic",
+            model="claude-sonnet-4",
+            base_url=None,
+            api_key="sk-ant",
+            api_mode="anthropic_messages",
+        )
+
+        assert resolved == (
+            "anthropic",
+            "claude-sonnet-4",
+            None,
+            "sk-ant",
+            "anthropic_messages",
+        )
+
+    def test_call_llm_passes_explicit_api_mode_to_cached_client(self):
+        import agent.auxiliary_client as aux
+
+        captured = {}
+        fake_client = MagicMock()
+        fake_client.base_url = "https://api.anthropic.com"
+        fake_client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))]
+        )
+
+        def _fake_get_cached_client(provider, model=None, **kwargs):
+            captured["provider"] = provider
+            captured["model"] = model
+            captured.update(kwargs)
+            return fake_client, model
+
+        with patch.object(aux, "_get_cached_client", side_effect=_fake_get_cached_client), \
+             patch.object(aux, "_build_call_kwargs", return_value={
+                 "model": "claude-sonnet-4",
+                 "messages": [{"role": "user", "content": "hi"}],
+             }):
+            call_llm(
+                task="btw",
+                provider="anthropic",
+                model="claude-sonnet-4",
+                api_key="sk-ant",
+                api_mode="anthropic_messages",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+
+        assert captured["api_mode"] == "anthropic_messages"
+
+
 class TestAuxiliaryMaxTokensParam:
     def test_uses_max_completion_tokens_for_github_copilot_custom_base(self):
         with patch("agent.auxiliary_client._resolve_custom_runtime", return_value=("https://api.githubcopilot.com", "key", None)), \

@@ -1896,7 +1896,7 @@ class OwnerCommandMiddleware(InboundMiddleware):
     ALLOWLIST: frozenset = frozenset({
         "/new", "/reset", "/retry", "/undo", "/stop",
         "/approve", "/deny", "/background", "/bg",
-        "/btw", "/queue", "/q",
+        "/queue", "/q", "/btw",
     })
 
     @staticmethod

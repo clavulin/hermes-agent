@@ -291,7 +291,7 @@ class TestCliApprovalUi:
         assert "(command truncated" in rendered
 
     def test_background_task_registers_thread_local_approval_callbacks(self):
-        """Background /btw tasks must use the prompt_toolkit approval UI.
+        """Background (/bg) tasks must use the prompt_toolkit approval UI.
 
         The foreground chat path registers dangerous-command callbacks inside
         its worker thread because tools.terminal_tool stores them in
@@ -326,7 +326,7 @@ class TestCliApprovalUi:
              patch.object(cli_module, "_cprint"), \
              patch.object(cli_module, "ChatConsole") as chat_console:
             chat_console.return_value.print = MagicMock()
-            cli._handle_background_command("/btw check weather")
+            cli._handle_background_command("/bg check weather")
 
             deadline = time.time() + 2
             while cli._background_tasks and time.time() < deadline:

@@ -103,6 +103,31 @@ class TestSteerInlineDetector:
         assert cli._should_handle_steer_command_inline("/steer text", has_images=True) is False
 
 
+class TestBtwInlineDetector:
+    """_should_handle_btw_command_inline gates the side-question fast dispatch."""
+
+    def test_detects_btw_when_agent_running(self):
+        cli = _make_cli()
+        cli._agent_running = True
+        assert cli._should_handle_btw_command_inline("/btw what just happened?") is True
+
+    def test_ignores_btw_when_agent_idle(self):
+        cli = _make_cli()
+        cli._agent_running = False
+        assert cli._should_handle_btw_command_inline("/btw what just happened?") is False
+
+    def test_ignores_other_slash_commands(self):
+        cli = _make_cli()
+        cli._agent_running = True
+        assert cli._should_handle_btw_command_inline("/help") is False
+        assert cli._should_handle_btw_command_inline("/queue next") is False
+
+    def test_ignores_btw_with_attached_images(self):
+        cli = _make_cli()
+        cli._agent_running = True
+        assert cli._should_handle_btw_command_inline("/btw describe this", has_images=True) is False
+
+
 class TestSteerBusyPathDispatch:
     """When the detector fires, process_command('/steer ...') must call
     agent.steer() directly rather than the idle-path fallback."""
@@ -138,6 +163,21 @@ class TestSteerBusyPathDispatch:
         cli.agent.steer.assert_not_called()
         # It puts the payload in the queue as a normal next-turn message
         cli._pending_input.put.assert_called_once_with("would-be-next-turn")
+
+
+class TestBtwBusyPathDispatch:
+    """The queued-input fallback must not be used for a running-agent /btw."""
+
+    def test_process_command_routes_to_btw_handler_without_pending_queue(self):
+        cli = _make_cli()
+        cli._agent_running = True
+        cli._handle_btw_command = MagicMock()
+        cli._pending_input = MagicMock()
+
+        cli.process_command("/btw summarize the current tool result")
+
+        cli._handle_btw_command.assert_called_once_with("/btw summarize the current tool result")
+        cli._pending_input.put.assert_not_called()
 
 
 if __name__ == "__main__":  # pragma: no cover

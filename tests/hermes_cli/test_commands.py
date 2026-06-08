@@ -322,7 +322,7 @@ class TestSlackNativeSlashes:
     def test_includes_canonical_commands(self):
         names = {n for n, _d, _h in slack_native_slashes()}
         # Sample of gateway-available canonical commands
-        for expected in ("new", "stop", "background", "model", "help"):
+        for expected in ("new", "stop", "background", "btw", "model", "help"):
             assert expected in names, f"missing canonical /{expected}"
 
     def test_excludes_slack_reserved_commands(self):
@@ -336,10 +336,9 @@ class TestSlackNativeSlashes:
             )
 
     def test_includes_aliases_as_first_class_slashes(self):
-        """Aliases (/btw, /bg, /reset, /q) must be registered as standalone
+        """Aliases (/bg, /reset, /q) must be registered as standalone
         slashes — this is the whole point of native-slashes parity."""
         names = {n for n, _d, _h in slack_native_slashes()}
-        assert "btw" in names
         assert "bg" in names
         assert "reset" in names
         assert "q" in names
@@ -348,7 +347,7 @@ class TestSlackNativeSlashes:
         """Every Telegram bot command must be registerable on Slack too.
 
         This catches the old behavior where Slack users couldn't invoke
-        commands like /btw natively. If a future command surfaces on
+        commands like /bg natively. If a future command surfaces on
         Telegram but not Slack (because of Slack's 50-slash cap), this
         test fails loudly so we can curate the list rather than silently
         dropping parity.
@@ -391,9 +390,15 @@ class TestSlackAppManifest:
             # HTML-escapes args — we want the raw text)
             assert "should_escape" in entry
 
+    def test_bg_is_in_manifest(self):
+        """Regression: alias slashes like /bg must be native Slack slashes,
+        not just /hermes subcommands."""
+        m = slack_app_manifest()
+        commands = [c["command"] for c in m["features"]["slash_commands"]]
+        assert "/bg" in commands
+
     def test_btw_is_in_manifest(self):
-        """Regression: /btw must be a native Slack slash, not just a
-        /hermes subcommand."""
+        """Regression: /btw must stay a native Slack slash command."""
         m = slack_app_manifest()
         commands = [c["command"] for c in m["features"]["slash_commands"]]
         assert "/btw" in commands

@@ -168,13 +168,13 @@ async def test_reasoning_rejected_mid_run():
 
 
 @pytest.mark.asyncio
-async def test_btw_dispatches_mid_run():
-    """/btw mid-run must dispatch to /background's handler, not hit the catch-all.
+async def test_bg_dispatches_mid_run():
+    """/bg mid-run must dispatch to /background's handler, not hit the catch-all.
 
-    /btw is an alias of /background (see hermes_cli/commands.py). Typing
-    /btw mid-turn must spawn a parallel background task — that's the whole
+    /bg is an alias of /background (see hermes_cli/commands.py). Typing
+    /bg mid-turn must spawn a parallel background task — that's the whole
     point of the command. Before the mid-turn bypass was added for
-    /background, /btw fell through to the "Agent is running — wait or
+    /background, /bg fell through to the "Agent is running — wait or
     /stop first" catch-all, making it useless in exactly the scenario it
     was designed for. The alias and the bypass together make it work.
     """
@@ -183,8 +183,120 @@ async def test_btw_dispatches_mid_run():
         return_value='🚀 Background task started: "what module owns titles?"'
     )
 
-    result = await runner._handle_message(_make_event("/btw what module owns titles?"))
+    result = await runner._handle_message(_make_event("/bg what module owns titles?"))
 
     runner._handle_background_command.assert_awaited_once()
     assert result is not None
     assert "can't run mid-turn" not in result
+
+
+@pytest.mark.asyncio
+async def test_btw_dispatches_mid_run():
+    """/btw mid-run must dispatch to its handler, not hit the catch-all.
+
+    /btw is a read-only side question — it reads the transcript and makes an
+    independent tool-less LLM call without touching the running agent. Asking
+    while the agent works is the primary use, so the running-agent guard must
+    bypass to _handle_btw_command instead of rejecting with "can't run
+    mid-turn".
+    """
+    runner = _make_runner()
+    runner._handle_btw_command = AsyncMock(
+        return_value="🗨️ btw (not saved to history)\n\ntitle_generator.py owns it."
+    )
+
+    result = await runner._handle_message(_make_event("/btw what module owns titles?"))
+
+    runner._handle_btw_command.assert_awaited_once()
+    assert result is not None
+    assert "can't run mid-turn" not in result
+
+
+@pytest.mark.asyncio
+async def test_btw_answer_not_saved_to_transcript(monkeypatch):
+    """/btw must answer from context but never write back to the transcript.
+
+    Locks in the defining property of the side question: full conversation
+    visibility, no tools, and zero mutation of the session history.
+    """
+    runner = _make_runner()
+    runner.session_store.load_transcript.return_value = [
+        {"role": "user", "content": "read foo.py"},
+        {"role": "assistant", "content": "calculate_metrics returns a dict"},
+    ]
+    runner._session_key_for_source = lambda source: "sk"
+    runner._resolve_session_agent_runtime = lambda **kw: (
+        "claude-sonnet-4",
+        {"provider": "anthropic", "api_key": "sk-x", "base_url": "", "api_mode": "anthropic_messages"},
+    )
+
+    captured = {}
+
+    def _fake_call_llm(**kwargs):
+        captured["kwargs"] = kwargs
+        msg = SimpleNamespace(content="It returns a dict.")
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    import agent.auxiliary_client as aux
+    monkeypatch.setattr(aux, "call_llm", _fake_call_llm)
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {})
+
+    result = await runner._handle_btw_command(
+        _make_event("/btw what does calculate_metrics return?")
+    )
+
+    # Answer surfaced with the ephemeral header.
+    assert "It returns a dict." in result
+    assert "not saved to history" in result
+    # No tools were offered to the side call — it's read-only by construction.
+    assert "tools" not in captured["kwargs"]
+    # Defaults to the session model with no per-task override.
+    assert captured["kwargs"]["model"] == "claude-sonnet-4"
+    assert captured["kwargs"]["api_mode"] == "anthropic_messages"
+    # The transcript was never mutated — the whole point of /btw.
+    runner.session_store.append_to_transcript.assert_not_called()
+    runner.session_store.rewrite_transcript.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_btw_mid_run_uses_active_in_memory_context(monkeypatch):
+    """/btw must see the running agent's in-flight messages, not stale storage."""
+    runner = _make_runner()
+    runner.session_store.load_transcript.return_value = [
+        {"role": "user", "content": "persisted earlier request"},
+        {"role": "assistant", "content": "persisted earlier answer"},
+    ]
+    runner._resolve_session_agent_runtime = lambda **kw: (
+        "claude-sonnet-4",
+        {"provider": "anthropic", "api_key": "sk-x", "base_url": "", "api_mode": "anthropic_messages"},
+    )
+
+    running_agent = runner._running_agents[build_session_key(_make_source())]
+    running_agent._session_messages = [
+        {"role": "user", "content": "persisted earlier request"},
+        {"role": "assistant", "content": "persisted earlier answer"},
+        {"role": "user", "content": "active turn that is not persisted yet"},
+        {"role": "tool", "name": "read_file", "content": "ACTIVE TOOL RESULT"},
+    ]
+
+    captured = {}
+
+    def _fake_call_llm(**kwargs):
+        captured["kwargs"] = kwargs
+        msg = SimpleNamespace(content="Use the active tool result.")
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    import agent.auxiliary_client as aux
+    monkeypatch.setattr(aux, "call_llm", _fake_call_llm)
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {})
+
+    result = await runner._handle_btw_command(
+        _make_event("/btw what did the tool return?")
+    )
+
+    assert "Use the active tool result." in result
+    rendered_prompt = captured["kwargs"]["messages"][1]["content"]
+    assert "active turn that is not persisted yet" in rendered_prompt
+    assert "ACTIVE TOOL RESULT" in rendered_prompt
+    runner.session_store.append_to_transcript.assert_not_called()
+    runner.session_store.rewrite_transcript.assert_not_called()

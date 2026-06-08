@@ -895,7 +895,7 @@ class SlackAdapter(BasePlatformAdapter):
             # Register slash command handler(s)
             #
             # Every gateway command from COMMAND_REGISTRY is a native Slack
-            # slash, matching Discord and Telegram's model (e.g. /btw, /stop,
+            # slash, matching Discord and Telegram's model (e.g. /bg, /stop,
             # /model work directly without /hermes prefix). A single regex
             # matcher dispatches all of them to one handler so we don't need
             # N identical @app.command() decorators.
@@ -3195,7 +3195,7 @@ class SlackAdapter(BasePlatformAdapter):
         """Handle Slack slash commands.
 
         Every gateway command in COMMAND_REGISTRY is registered as a native
-        Slack slash (``/btw``, ``/stop``, ``/model``, etc.), matching the
+        Slack slash (``/bg``, ``/stop``, ``/model``, etc.), matching the
         Discord and Telegram model. The slash name itself is the command;
         any text after it is the argument list.
 

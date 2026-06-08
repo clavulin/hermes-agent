@@ -2,7 +2,7 @@
 
 Today only ``hermes slack manifest`` is implemented — it generates the
 Slack app manifest JSON for registering every gateway command as a native
-Slack slash (``/btw``, ``/stop``, ``/model``, …) so users get the same
+Slack slash (``/bg``, ``/stop``, ``/model``, …) so users get the same
 first-class slash UX Discord and Telegram already have.
 
 Typical workflow::

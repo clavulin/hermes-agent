@@ -8266,6 +8266,20 @@ class HermesCLI:
         except Exception:
             return False
 
+    def _should_handle_btw_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """Return True when /btw should be dispatched immediately while the agent is running."""
+        if not text or has_images or not _looks_like_slash_command(text):
+            return False
+        if not getattr(self, "_agent_running", False):
+            return False
+        try:
+            from hermes_cli.commands import resolve_command
+            base = text.split(None, 1)[0].lower().lstrip('/')
+            cmd = resolve_command(base)
+            return bool(cmd and cmd.name == "btw")
+        except Exception:
+            return False
+
     def _output_console(self):
         """Use prompt_toolkit-safe Rich rendering once the TUI is live."""
         if getattr(self, "_app", None):
@@ -9067,6 +9081,8 @@ class HermesCLI:
             self._handle_agents_command()
         elif canonical == "background":
             self._handle_background_command(cmd_original)
+        elif canonical == "btw":
+            self._handle_btw_command(cmd_original)
         elif canonical == "queue":
             # Extract prompt after "/queue " or "/q "
             parts = cmd_original.split(None, 1)
@@ -9404,6 +9420,110 @@ class HermesCLI:
         thread = threading.Thread(target=run_background, daemon=True, name=f"bg-task-{task_id}")
         self._background_tasks[task_id] = thread
         thread.start()
+
+    def _build_btw_context_messages(self, question: str) -> list:
+        """Build a no-tools message list for a ``/btw`` side question.
+
+        Delegates to :func:`agent.btw_side_question.build_btw_messages` so the
+        CLI and gateway surfaces render identical side-question requests (full
+        conversation context flattened to a transcript, no tools).
+        """
+        from agent.btw_side_question import build_btw_messages, select_btw_history
+        history = select_btw_history(
+            running_agent=self.agent if getattr(self, "_agent_running", False) else None,
+            fallback_history=self.conversation_history,
+        )
+        return build_btw_messages(history, question)
+
+    def _handle_btw_command(self, cmd: str):
+        """Handle ``/btw <question>`` — an ephemeral, context-aware side question.
+
+        Mirrors Claude Code's ``/btw`` ("by the way"): forks a single-turn
+        LLM call that sees the full conversation context but has NO tools,
+        prints the answer inline, and writes NOTHING to the conversation
+        history. The read-only inverse of a subagent (full context, no tools)
+        — ideal for "what did that function return?" / "how do I…" asides
+        that you don't want polluting the main transcript or burning tokens
+        on later turns.
+        """
+        parts = cmd.strip().split(maxsplit=1)
+        question = parts[1].strip() if len(parts) > 1 else ""
+        if not question:
+            _cprint("  Usage: /btw <question>")
+            _cprint("  Example: /btw what does the calculate_metrics function return?")
+            _cprint("  Asks a quick side question with full conversation context but no tools.")
+            _cprint("  The question and answer are NOT saved to your conversation history.")
+            return
+
+        if not self._ensure_runtime_credentials():
+            _cprint("  (>_<) Cannot answer side question: no valid credentials.")
+            return
+
+        messages = self._build_btw_context_messages(question)
+        rt = self.agent._current_main_runtime() if self.agent else {}
+
+        from agent.auxiliary_client import call_llm
+
+        answer = ""
+        err = None
+        with self._busy_command("Thinking (side question)…"):
+            try:
+                # Default to the main session model (full fidelity, same context
+                # the agent has) unless the user has configured auxiliary.btw.*.
+                # Explicit args win over task config in _resolve_task_provider_model,
+                # so only pass them when there is no per-task override.
+                from agent.auxiliary_client import _get_auxiliary_task_config
+                try:
+                    has_override = bool(_get_auxiliary_task_config("btw"))
+                except Exception:
+                    has_override = False
+                call_kwargs = dict(
+                    task="btw",
+                    messages=messages,
+                    main_runtime=rt or None,
+                    temperature=0.3,
+                    max_tokens=1500,
+                    timeout=90,
+                )
+                if not has_override and rt:
+                    call_kwargs.update(
+                        provider=rt.get("provider") or None,
+                        model=rt.get("model") or None,
+                        base_url=rt.get("base_url") or None,
+                        api_key=rt.get("api_key") or None,
+                        api_mode=rt.get("api_mode") or None,
+                    )
+                response = call_llm(**call_kwargs)
+                answer = (response.choices[0].message.content or "").strip()
+            except Exception as e:
+                err = e
+
+        if err is not None:
+            _cprint(f"  ❌ Side question failed: {err}")
+            return
+        if not answer:
+            _cprint("  (No answer generated)")
+            return
+
+        try:
+            from hermes_cli.skin_engine import get_active_skin
+            _skin = get_active_skin()
+            _resp_color = _maybe_remap_for_light_mode(_skin.get_color("response_border", "#CD7F32"))
+            _resp_text = _maybe_remap_for_light_mode(_skin.get_color("banner_text", "#FFF8DC"))
+        except Exception:
+            _resp_color = "#CD7F32"
+            _resp_text = "#FFF8DC"
+
+        ChatConsole().print(Panel(
+            _render_final_assistant_content(answer, mode=self.final_response_markdown),
+            title=f"[{_resp_color} bold]btw · ephemeral (not saved)[/]",
+            title_align="left",
+            border_style=_resp_color,
+            style=_resp_text,
+            box=rich_box.HORIZONTALS,
+            padding=(1, 4),
+            width=self._scrollback_box_width(),
+        ))
 
     @staticmethod
     def _try_launch_chrome_debug(port: int, system: str) -> bool:
@@ -13407,6 +13527,11 @@ class HermesCLI:
                     # linger in the input area (looking unsent) and invite an
                     # accidental re-submit. See issue #34569.
                     event.app.invalidate()
+                    return
+
+                if self._should_handle_btw_command_inline(text, has_images=has_images):
+                    self.process_command(text)
+                    event.app.current_buffer.reset(append_to_history=True)
                     return
 
                 # Snapshot and clear attached images
